@@ -11,10 +11,13 @@ Routes
   POST /api/tickets         generate a support ticket from the conversation
   GET  /api/tickets         list saved tickets (newest first)
   GET  /api/tickets/<id>    get one ticket
+  PATCH /api/tickets/<id>   update a ticket's status (Open / In Progress / Resolved / Closed)
 """
 
 import logging
 import os
+import socket
+import sys
 
 from dotenv import load_dotenv
 from flask import Flask, jsonify, render_template, request
@@ -27,17 +30,30 @@ from services.storage import JsonTicketStore
 from services.ticket_service import TicketService
 
 BASE_DIR = os.path.abspath(os.path.dirname(__file__))
-load_dotenv(os.path.join(BASE_DIR, ".env"))  # reads GEMINI_API_KEY etc. from the .env file
+# override=True ensures .env wins over leftover PowerShell $env:GEMINI_* values.
+load_dotenv(os.path.join(BASE_DIR, ".env"), override=True)
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
 logger = logging.getLogger("techassist")
 
-DEFAULT_MODEL = "gemini-2.5-flash"
-DEFAULT_FALLBACK_MODELS = "gemini-flash-latest,gemini-2.0-flash"
+DEFAULT_MODEL = "gemini-3.5-flash-lite"
+DEFAULT_FALLBACK_MODELS = "gemini-3.1-flash-lite,gemini-3.5-flash,gemini-3.8-flash"
+DEFAULT_TIMEOUT_SECONDS = 30
 
 
 def _env_flag(name):
     return os.getenv(name, "").strip().lower() in ("1", "true", "yes", "on")
+
+
+def _env_int(name, default):
+    raw = os.getenv(name, "").strip()
+    if not raw:
+        return default
+    try:
+        return int(raw)
+    except ValueError:
+        logger.warning("Invalid integer for %s (%r); using default %s", name, raw, default)
+        return default
 
 
 def build_ai_service():
@@ -56,7 +72,14 @@ def build_ai_service():
 
     model = os.getenv("GEMINI_MODEL", DEFAULT_MODEL).strip() or DEFAULT_MODEL
     fallbacks = [m.strip() for m in os.getenv("GEMINI_FALLBACK_MODELS", DEFAULT_FALLBACK_MODELS).split(",")]
-    return GeminiService(api_key=api_key, model=model, fallback_models=fallbacks)
+    timeout_seconds = _env_int("GEMINI_TIMEOUT_SECONDS", DEFAULT_TIMEOUT_SECONDS)
+    logger.info("Gemini configured (model=%s, timeout=%ss)", model, timeout_seconds)
+    return GeminiService(
+        api_key=api_key,
+        model=model,
+        fallback_models=fallbacks,
+        timeout_seconds=timeout_seconds,
+    )
 
 
 def create_app(ai_service="auto", tickets_file=None):
@@ -124,6 +147,12 @@ def create_app(ai_service="auto", tickets_file=None):
     def get_ticket(ticket_id):
         return jsonify({"ticket": ticket_service.get_ticket(ticket_id)})
 
+    @app.patch("/api/tickets/<ticket_id>")
+    def update_ticket_status(ticket_id):
+        data = json_body()
+        ticket = ticket_service.update_status(ticket_id, data.get("status"))
+        return jsonify({"ticket": ticket})
+
     # ---------------------------------------------------------- error handling
 
     @app.errorhandler(ServiceError)
@@ -160,6 +189,24 @@ def create_app(ai_service="auto", tickets_file=None):
 
 app = create_app()
 
+def _port_in_use(host, port):
+    """Return True if another process is already listening on host:port."""
+    try:
+        with socket.create_connection((host, port), timeout=0.5):
+            return True
+    except OSError:
+        return False
+
+
 if __name__ == "__main__":
+    # On Windows, starting a second Flask server on port 5000 silently routes
+    # browser requests to the older server. Warn clearly and exit instead.
+    if os.environ.get("WERKZEUG_RUN_MAIN") != "true" and _port_in_use("127.0.0.1", 5000):
+        logger.error(
+            "Port 5000 is already in use by another process. "
+            "Stop the older server (press Ctrl+C in its terminal) and run 'python app.py' again."
+        )
+        sys.exit(1)
+
     # debug=False is safer; set FLASK_DEBUG=1 in .env while you are editing code.
     app.run(host="127.0.0.1", port=5000, debug=_env_flag("FLASK_DEBUG"))

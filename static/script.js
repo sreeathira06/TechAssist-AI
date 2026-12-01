@@ -1,11 +1,12 @@
 /* TechAssist AI - frontend logic (vanilla JavaScript).
 
    The browser never talks to Gemini directly. It only calls the Flask API:
-     POST /api/chat         send a message
-     POST /api/chat/reset   clear the conversation memory
-     POST /api/tickets      generate a support ticket
-     GET  /api/tickets      list saved tickets
-     GET  /api/health       check the server / AI configuration
+     POST  /api/chat          send a message
+     POST  /api/chat/reset    clear the conversation memory
+     POST  /api/tickets       generate a support ticket
+     GET   /api/tickets       list saved tickets
+     PATCH /api/tickets/<id>  update a ticket's status
+     GET   /api/health        check the server / AI configuration
 
    All text from the server is inserted with textContent (never innerHTML),
    so nothing a user or the AI writes can inject HTML into the page. */
@@ -81,16 +82,24 @@
   }
 
   /** Call the Flask API and return parsed JSON, or throw an Error with a friendly message. */
-  async function api(path, { method = "GET", body } = {}) {
+  async function api(path, { method = "GET", body, timeoutMs = 70000 } = {}) {
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), timeoutMs);
     let response;
     try {
       response = await fetch(path, {
         method,
         headers: body ? { "Content-Type": "application/json" } : undefined,
         body: body ? JSON.stringify(body) : undefined,
+        signal: controller.signal,
       });
     } catch (error) {
+      if (error && error.name === "AbortError") {
+        throw new Error("The request timed out while waiting for Gemini. Please try again.");
+      }
       throw new Error("Cannot reach the TechAssist server. Check that it is still running.");
+    } finally {
+      clearTimeout(timer);
     }
     let data = null;
     try {
@@ -375,8 +384,25 @@
   }
 
   // ------------------------------------------------------------------ tickets
+  const TICKET_STATUSES = ["Open", "In Progress", "Resolved", "Closed"];
+
   function field(label, content) {
     return h("div", { class: "field" }, h("p", { class: "field-label", text: label }), content);
+  }
+
+  async function updateTicketStatus(ticketId, newStatus, statusButtons) {
+    statusButtons.forEach((btn) => (btn.disabled = true));
+    try {
+      const data = await api(ENDPOINTS.tickets + "/" + encodeURIComponent(ticketId), {
+        method: "PATCH",
+        body: { status: newStatus },
+      });
+      renderTicket(data.ticket);
+      showToast("Ticket " + ticketId + " marked as " + data.ticket.status + ".");
+    } catch (error) {
+      showToast(error.message);
+      statusButtons.forEach((btn) => (btn.disabled = false));
+    }
   }
 
   function renderTicket(ticket) {
@@ -384,21 +410,45 @@
     const steps = h("ol", { class: "steps" });
     (ticket.troubleshooting_steps_attempted || []).forEach((s) => steps.append(h("li", { text: s })));
 
+    const statusGroup = h("div", { class: "status-group", role: "group", "aria-label": "Update ticket status" });
+    const statusButtons = [];
+    TICKET_STATUSES.forEach((statusOption) => {
+      const isActive = ticket.status === statusOption;
+      const btn = h("button", {
+        class: "status-btn" + (isActive ? " is-active" : ""),
+        type: "button",
+        "aria-pressed": isActive ? "true" : "false",
+        text: statusOption,
+      });
+      btn.addEventListener("click", () => {
+        if (ticket.status === statusOption) return;
+        updateTicketStatus(ticket.ticket_id, statusOption, statusButtons);
+      });
+      statusButtons.push(btn);
+      statusGroup.append(btn);
+    });
+
+    const metaGrid = h(
+      "div",
+      { class: "field-grid" },
+      field("Category", h("p", { text: ticket.category })),
+      field("Created", h("p", { text: formatDate(ticket.created_at) }))
+    );
+    if (ticket.updated_at) {
+      metaGrid.append(field("Last updated", h("p", { text: formatDate(ticket.updated_at) })));
+    }
+
     const body = [
       h(
         "div",
         { class: "ticket-top" },
         h("span", { class: "ticket-id", text: ticket.ticket_id }),
-        h("span", { class: "badge status", text: ticket.status }),
+        h("span", { class: "badge status", data: { status: ticket.status }, text: ticket.status }),
         h("span", { class: "badge", data: { level: ticket.priority }, text: titleCase(ticket.priority) + " priority" })
       ),
+      field("Update status", statusGroup),
       field("Issue description", h("p", { text: ticket.issue_description })),
-      h(
-        "div",
-        { class: "field-grid" },
-        field("Category", h("p", { text: ticket.category })),
-        field("Created", h("p", { text: formatDate(ticket.created_at) }))
-      ),
+      metaGrid,
       field("Why this priority", h("p", { text: ticket.priority_reason || "Not provided." })),
       field("Troubleshooting steps suggested so far", steps),
       field("Suggested next action", h("p", { text: ticket.suggested_next_action })),
@@ -453,9 +503,18 @@
     }
   }
 
+  async function openLatestTicket(fallbackTicket) {
+    try {
+      const data = await api(ENDPOINTS.tickets + "/" + encodeURIComponent(fallbackTicket.ticket_id));
+      openTicket(data.ticket);
+    } catch (error) {
+      openTicket(fallbackTicket);
+    }
+  }
+
   function addTicketNotice(ticket) {
     const view = h("button", { class: "btn btn-ghost btn-small", type: "button", text: "View ticket" });
-    view.addEventListener("click", () => openTicket(ticket));
+    view.addEventListener("click", () => openLatestTicket(ticket));
     const bubble = h(
       "div",
       { class: "bubble" },
@@ -493,6 +552,7 @@
             "div",
             { class: "row" },
             h("span", { class: "ticket-id", text: ticket.ticket_id }),
+            h("span", { class: "badge status", data: { status: ticket.status }, text: ticket.status }),
             h("span", { class: "badge", data: { level: ticket.priority }, text: titleCase(ticket.priority) }),
             h("span", { class: "badge", text: ticket.category }),
             h("span", { class: "when", text: formatDate(ticket.created_at) })

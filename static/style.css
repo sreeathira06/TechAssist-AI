@@ -256,6 +256,17 @@ button { cursor: pointer; }
 .ticket-id { font-family: var(--mono); font-size: 18px; font-weight: 500; color: var(--cyan); }
 .badge { font-size: 12px; font-weight: 700; padding: 3px 10px; border-radius: 99px; border: 1px solid var(--line); }
 .badge.status { color: #93c5fd; border-color: rgba(59, 130, 246, .5); background: rgba(59, 130, 246, .1); }
+.badge.status[data-status="In Progress"] { color: var(--med); border-color: rgba(251, 191, 36, .45); background: rgba(251, 191, 36, .1); }
+.badge.status[data-status="Resolved"] { color: var(--low); border-color: rgba(52, 211, 153, .45); background: rgba(52, 211, 153, .1); }
+.badge.status[data-status="Closed"] { color: var(--muted); border-color: var(--line); background: rgba(148, 164, 195, .08); }
+.status-group { display: flex; flex-wrap: wrap; gap: 8px; }
+.status-btn {
+  padding: 6px 12px; border-radius: 99px; border: 1px solid var(--line); background: var(--panel-2);
+  color: var(--muted); font-size: 13px; font-weight: 600; transition: border-color .15s, color .15s, background-color .15s;
+}
+.status-btn:hover { border-color: var(--cyan); color: var(--text); }
+.status-btn.is-active { border-color: var(--cyan); background: rgba(34, 211, 238, .15); color: var(--cyan); }
+.status-btn:disabled { opacity: .55; cursor: not-allowed; }
 .badge[data-level="LOW"] { color: var(--low); border-color: rgba(52, 211, 153, .4); }
 .badge[data-level="MEDIUM"] { color: var(--med); border-color: rgba(251, 191, 36, .4); }
 .badge[data-level="HIGH"] { color: var(--high); border-color: rgba(248, 113, 113, .45); }

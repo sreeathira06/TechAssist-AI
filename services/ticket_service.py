@@ -11,6 +11,8 @@ from datetime import datetime
 from .errors import ServiceError
 
 TICKET_ID_PATTERN = re.compile(r"^TKT-\d{8}-\d{3,}$")
+VALID_STATUSES = ("Open", "In Progress", "Resolved", "Closed")
+_STATUS_LOOKUP = {status.lower(): status for status in VALID_STATUSES}
 
 
 class TicketService:
@@ -68,10 +70,41 @@ class TicketService:
     def list_tickets(self):
         return self.store.list_tickets()
 
-    def get_ticket(self, ticket_id):
+    @staticmethod
+    def _check_ticket_id(ticket_id):
         if not isinstance(ticket_id, str) or not TICKET_ID_PATTERN.match(ticket_id):
             raise ServiceError("Invalid ticket ID.", 400, "invalid_ticket_id")
+
+    def get_ticket(self, ticket_id):
+        self._check_ticket_id(ticket_id)
         ticket = self.store.get_ticket(ticket_id)
         if ticket is None:
             raise ServiceError("Ticket not found.", 404, "ticket_not_found")
         return ticket
+
+    def update_status(self, ticket_id, status):
+        """Change a ticket's status (Open, In Progress, Resolved, or Closed)."""
+        self._check_ticket_id(ticket_id)
+        if not isinstance(status, str) or not status.strip():
+            raise ServiceError(
+                "Choose a valid status: {}.".format(", ".join(VALID_STATUSES)),
+                400,
+                "invalid_status",
+            )
+        normalized = _STATUS_LOOKUP.get(" ".join(status.split()).lower())
+        if not normalized:
+            raise ServiceError(
+                "Invalid status. Allowed values: {}.".format(", ".join(VALID_STATUSES)),
+                400,
+                "invalid_status",
+            )
+        updated = self.store.update_ticket(
+            ticket_id,
+            {
+                "status": normalized,
+                "updated_at": datetime.now().astimezone().isoformat(timespec="seconds"),
+            },
+        )
+        if updated is None:
+            raise ServiceError("Ticket not found.", 404, "ticket_not_found")
+        return updated

@@ -1,1 +1,43 @@
-[]
+[
+  {
+    "ticket_id": "TKT-20261202-001",
+    "issue_description": "User reports that their laptop screen or system is glitching.",
+    "category": "Hardware",
+    "priority": "MEDIUM",
+    "priority_reason": "System instability affects the user's ability to work, though the laptop is still partially functional.",
+    "created_at": "2026-12-02T00:14:27+05:30",
+    "troubleshooting_steps_attempted": [
+      "Save any open work if possible and restart your laptop normally.",
+      "Ensure your laptop is on a hard, flat surface to allow proper airflow and cooling.",
+      "Unplug any non-essential external devices or monitors.",
+      "Check for any pending operating system updates in your system settings."
+    ],
+    "suggested_next_action": "Restart your laptop and observe if the glitching continues.",
+    "escalation_reason": "",
+    "status": "Open",
+    "user_messages": [
+      "my laptop is glitching"
+    ]
+  },
+  {
+    "ticket_id": "TKT-20261202-002",
+    "issue_description": "Laptop is running very slowly.",
+    "category": "Operating System",
+    "priority": "LOW",
+    "priority_reason": "General performance issue that does not prevent basic use or cause data loss.",
+    "created_at": "2026-12-02T00:49:01+05:30",
+    "troubleshooting_steps_attempted": [
+      "Save your work and restart your laptop completely.",
+      "Check your available hard drive storage space.",
+      "Open Task Manager or Activity Monitor to see which apps are using the most memory or CPU.",
+      "Close any heavy applications or browser tabs you are not currently using."
+    ],
+    "suggested_next_action": "Restart your laptop and check if performance improves.",
+    "escalation_reason": "",
+    "status": "In Progress",
+    "user_messages": [
+      "My laptop is running very slowly."
+    ],
+    "updated_at": "2026-12-02T00:49:24+05:30"
+  }
+]

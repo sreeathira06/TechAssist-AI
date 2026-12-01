@@ -12,6 +12,7 @@ The API key is read in app.py from the environment and is never sent to the brow
 import json
 import logging
 import re
+import time
 
 from google import genai
 from google.genai import errors as genai_errors
@@ -20,6 +21,9 @@ from google.genai import types
 from .errors import ServiceError
 
 logger = logging.getLogger(__name__)
+
+DEFAULT_TIMEOUT_SECONDS = 30
+_TRANSIENT_STATUS_CODES = {429, 500, 502, 503, 504}
 
 CATEGORIES = [
     "Hardware",
@@ -310,10 +314,26 @@ def degraded_analysis(raw_text):
 class GeminiService:
     demo = False
 
-    def __init__(self, api_key, model, fallback_models=()):
-        self.client = genai.Client(api_key=api_key)
+    def __init__(
+        self,
+        api_key,
+        model,
+        fallback_models=(),
+        timeout_seconds=DEFAULT_TIMEOUT_SECONDS,
+        retry_delay=1.5,
+    ):
+        # HttpOptions.timeout expects milliseconds (30s = 30,000 ms) so requests never hang forever.
+        self.timeout_seconds = max(5, int(timeout_seconds))
+        self.retry_delay = max(0.0, float(retry_delay))
+        self.client = genai.Client(
+            api_key=api_key,
+            http_options=types.HttpOptions(timeout=self.timeout_seconds * 1000),
+        )
         self.model = model
-        self.fallback_models = [m for m in fallback_models if m and m != model]
+        # Keep fallback models in order, removing blanks and duplicates.
+        self.fallback_models = list(
+            dict.fromkeys(m for m in fallback_models if m and m != model)
+        )
 
     def analyze(self, history, user_message):
         """Send the conversation to Gemini and return a validated analysis dict.
@@ -344,7 +364,29 @@ class GeminiService:
         contents.append(types.Content(role="user", parts=[types.Part(text=user_message)]))
         return contents
 
+    @staticmethod
+    def _is_timeout_exception(exc):
+        name = type(exc).__name__.lower()
+        text = str(exc).lower()
+        return isinstance(exc, TimeoutError) or "timeout" in name or "timed out" in text or "deadline" in text
+
+    def _call_model_once(self, model, contents, config):
+        """Call Gemini once for one model and validate that text came back."""
+        response = self.client.models.generate_content(
+            model=model, contents=contents, config=config
+        )
+        text = getattr(response, "text", None)
+        if not text:
+            raise ServiceError(
+                "Gemini returned an empty answer (it may have been blocked by a safety "
+                "filter). Try rephrasing your message.",
+                502,
+                "ai_empty",
+            )
+        return text
+
     def _generate(self, contents):
+        """Call the primary model (retrying once on 503/504), then try fallbacks if needed."""
         config = types.GenerateContentConfig(
             system_instruction=SYSTEM_INSTRUCTION,
             temperature=0.3,
@@ -352,41 +394,73 @@ class GeminiService:
             response_mime_type="application/json",
             response_schema=RESPONSE_SCHEMA,
         )
-        for model in [self.model] + self.fallback_models:
-            try:
-                response = self.client.models.generate_content(
-                    model=model, contents=contents, config=config
-                )
-            except genai_errors.APIError as exc:
-                if getattr(exc, "code", None) == 404:
-                    logger.warning("Model %s not found, trying the next one", model)
-                    continue
-                raise self._translate_api_error(exc)
-            except ServiceError:
-                raise
-            except Exception as exc:  # network problems, timeouts, etc.
-                logger.error("Unexpected Gemini error: %s", exc)
-                raise ServiceError(
-                    "Could not reach Gemini. Check your internet connection and try again.",
-                    502,
-                    "ai_unreachable",
-                )
+        candidates = list(dict.fromkeys([self.model] + self.fallback_models))
+        last_error = None
 
-            text = getattr(response, "text", None)
-            if not text:
-                raise ServiceError(
-                    "Gemini returned an empty answer (it may have been blocked by a safety "
-                    "filter). Try rephrasing your message.",
-                    502,
-                    "ai_empty",
-                )
-            if model != self.model:
-                self.model = model  # remember the model that works
-            return text
+        for index, model in enumerate(candidates):
+            # Retry the primary model once if Google has a brief 503/504 hiccup;
+            # move straight through fallback models so the user does not wait too long.
+            attempts = 2 if index == 0 else 1
+            for attempt in range(1, attempts + 1):
+                try:
+                    text = self._call_model_once(model, contents, config)
+                    if model != self.model:
+                        logger.info("Switched active Gemini model from %s to %s", self.model, model)
+                        self.model = model
+                    return text
+                except ServiceError:
+                    raise
+                except genai_errors.APIError as exc:
+                    code = getattr(exc, "code", None)
+                    # Bad API key or bad request affects every model: fail immediately.
+                    if code in (400, 401, 403):
+                        raise self._translate_api_error(exc)
+
+                    # Keep an earlier 503/504/429 error instead of letting a fallback 404 hide it.
+                    translated = self._translate_api_error(exc)
+                    if last_error is None or code != 404:
+                        last_error = translated
+                    if code in _TRANSIENT_STATUS_CODES and attempt < attempts:
+                        logger.warning(
+                            "Gemini model %s returned %s; retrying once in %.1fs",
+                            model,
+                            code,
+                            self.retry_delay,
+                        )
+                        if self.retry_delay > 0:
+                            time.sleep(self.retry_delay)
+                        continue
+
+                    if code == 404 or code in _TRANSIENT_STATUS_CODES:
+                        logger.warning("Model %s failed (%s), trying next fallback if available", model, code)
+                        break
+
+                    raise last_error
+                except Exception as exc:  # network problems, local client timeouts, etc.
+                    if self._is_timeout_exception(exc):
+                        logger.warning("Gemini request timed out on model %s: %s", model, exc)
+                        last_error = ServiceError(
+                            "Gemini took too long to respond (timeout). Please try again.",
+                            504,
+                            "ai_timeout",
+                        )
+                        if attempt < attempts:
+                            continue
+                        break
+
+                    logger.error("Unexpected Gemini error on model %s: %s", model, exc)
+                    raise ServiceError(
+                        "Could not reach Gemini. Check your internet connection and try again.",
+                        502,
+                        "ai_unreachable",
+                    )
+
+        if last_error is not None:
+            raise last_error
 
         raise ServiceError(
             "None of the configured Gemini models are available for your API key. "
-            "Set GEMINI_MODEL in your .env file to a model your key supports.",
+            "Set GEMINI_MODEL in your .env file to a working model (for example, gemini-3.5-flash-lite).",
             502,
             "model_not_found",
         )
@@ -398,11 +472,18 @@ class GeminiService:
         lowered = message.lower()
         logger.error("Gemini API error %s: %s", code, message[:300])
 
-        if code in (401, 403) or "api key" in lowered:
+        if code in (401, 403) or "api key" in lowered or "api_key" in lowered or "access_token" in lowered:
             return ServiceError(
                 "Gemini rejected the API key. Check GEMINI_API_KEY in your .env file.",
                 502,
                 "invalid_api_key",
+            )
+        if code == 404:
+            return ServiceError(
+                "The configured Gemini model is not available for your API key. "
+                "Update GEMINI_MODEL in your .env file (for example, gemini-3.5-flash-lite).",
+                502,
+                "model_not_found",
             )
         if code == 429:
             return ServiceError(
@@ -410,9 +491,21 @@ class GeminiService:
                 429,
                 "rate_limited",
             )
+        if code == 504 or "deadline" in lowered or "timeout" in lowered:
+            return ServiceError(
+                "Gemini took too long to respond (timeout). Please try again.",
+                504,
+                "ai_timeout",
+            )
+        if code == 503 or "unavailable" in lowered or "high demand" in lowered:
+            return ServiceError(
+                "Gemini is temporarily busy (503 high demand). Please try again in a few seconds.",
+                503,
+                "ai_unavailable",
+            )
         if code and code >= 500:
             return ServiceError(
-                "Gemini is temporarily unavailable. Please try again shortly.",
+                "Gemini returned a temporary server error. Please try again shortly.",
                 503,
                 "ai_unavailable",
             )

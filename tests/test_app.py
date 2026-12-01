@@ -11,9 +11,19 @@ import os
 import tempfile
 import unittest
 
+from types import SimpleNamespace
+
+from google.genai import errors as genai_errors
+
 from app import create_app
 from services.chat_service import redact_secrets
-from services.gemini_service import degraded_analysis, normalize_analysis, parse_analysis
+from services.errors import ServiceError
+from services.gemini_service import (
+    GeminiService,
+    degraded_analysis,
+    normalize_analysis,
+    parse_analysis,
+)
 from services.storage import JsonTicketStore
 
 SESSION = "test-session-0001"
@@ -159,6 +169,30 @@ class AppTests(unittest.TestCase):
         self.assertEqual(self.client.get("/api/tickets/TKT-20000101-999").status_code, 404)
         self.assertEqual(self.client.get("/api/tickets/nonsense").status_code, 400)
 
+    def test_ticket_status_update_persists_and_validates(self):
+        self.chat()
+        ticket = self.client.post("/api/tickets", json={"session_id": SESSION}).get_json()["ticket"]
+        ticket_id = ticket["ticket_id"]
+
+        res = self.client.patch("/api/tickets/" + ticket_id, json={"status": "in progress"})
+        self.assertEqual(res.status_code, 200)
+        updated = res.get_json()["ticket"]
+        self.assertEqual(updated["status"], "In Progress")
+        self.assertTrue(updated.get("updated_at"))
+
+        fetched = self.client.get("/api/tickets/" + ticket_id).get_json()["ticket"]
+        self.assertEqual(fetched["status"], "In Progress")
+
+        bad_status = self.client.patch("/api/tickets/" + ticket_id, json={"status": "Paused"})
+        self.assertEqual(bad_status.status_code, 400)
+        self.assertEqual(bad_status.get_json()["error"]["code"], "invalid_status")
+
+        missing = self.client.patch("/api/tickets/TKT-20000101-999", json={"status": "Resolved"})
+        self.assertEqual(missing.status_code, 404)
+
+        bad_id = self.client.patch("/api/tickets/nonsense", json={"status": "Resolved"})
+        self.assertEqual(bad_id.status_code, 400)
+
     def test_corrupt_tickets_file_is_recovered(self):
         with open(self.tickets_file, "w", encoding="utf-8") as handle:
             handle.write("{ broken json")
@@ -206,6 +240,76 @@ class ValidationTests(unittest.TestCase):
     def test_redaction_keeps_normal_sentences(self):
         self.assertEqual(redact_secrets("my password is wrong")[0], "my password is wrong")
         self.assertEqual(redact_secrets("OTP: 482913")[0], "OTP: [REDACTED]")
+
+
+class GeminiServiceReliabilityTests(unittest.TestCase):
+    """Offline tests for timeout, retry, fallback, and error messages in GeminiService."""
+
+    def _service_with_script(self, outcomes, model="primary-model", fallbacks=("backup-model",)):
+        service = GeminiService(
+            api_key="test-only-placeholder",
+            model=model,
+            fallback_models=fallbacks,
+            timeout_seconds=30,
+            retry_delay=0,
+        )
+        seen_models = []
+        queue = list(outcomes)
+
+        def fake_generate_content(model, contents, config):
+            seen_models.append(model)
+            next_item = queue.pop(0)
+            if isinstance(next_item, Exception):
+                raise next_item
+            return SimpleNamespace(text=next_item)
+
+        service.client = SimpleNamespace(
+            models=SimpleNamespace(generate_content=fake_generate_content)
+        )
+        return service, seen_models
+
+    def test_retries_once_on_503_and_succeeds(self):
+        err_503 = genai_errors.APIError(503, {"error": {"message": "high demand"}})
+        svc, seen = self._service_with_script([err_503, json.dumps(good_payload())])
+        result = svc.analyze([], "wifi broken")
+        self.assertEqual(result["category"], "Network")
+        self.assertEqual(seen, ["primary-model", "primary-model"])
+
+    def test_falls_back_to_next_model_after_repeated_503(self):
+        err_503 = genai_errors.APIError(503, {"error": {"message": "high demand"}})
+        svc, seen = self._service_with_script([err_503, err_503, json.dumps(good_payload())])
+        result = svc.analyze([], "wifi broken")
+        self.assertEqual(result["category"], "Network")
+        self.assertEqual(seen, ["primary-model", "primary-model", "backup-model"])
+        self.assertEqual(svc.model, "backup-model")
+
+    def test_401_fails_immediately_without_trying_fallbacks(self):
+        err_401 = genai_errors.APIError(401, {"error": {"message": "API key not valid"}})
+        svc, seen = self._service_with_script([err_401, json.dumps(good_payload())])
+        with self.assertRaises(ServiceError) as ctx:
+            svc.analyze([], "hi")
+        self.assertEqual(ctx.exception.code, "invalid_api_key")
+        self.assertEqual(seen, ["primary-model"])
+
+    def test_timeout_reports_clear_timeout_error(self):
+        svc, seen = self._service_with_script(
+            [TimeoutError("Read timed out"), TimeoutError("Read timed out"), TimeoutError("Read timed out")]
+        )
+        with self.assertRaises(ServiceError) as ctx:
+            svc.analyze([], "hi")
+        self.assertEqual(ctx.exception.status_code, 504)
+        self.assertEqual(ctx.exception.code, "ai_timeout")
+        self.assertEqual(seen, ["primary-model", "primary-model", "backup-model"])
+
+    def test_503_is_not_masked_by_fallback_404(self):
+        err_503 = genai_errors.APIError(503, {"error": {"message": "high demand"}})
+        err_404 = genai_errors.APIError(404, {"error": {"message": "not found"}})
+        svc, seen = self._service_with_script([err_503, err_503, err_404])
+        with self.assertRaises(ServiceError) as ctx:
+            svc.analyze([], "hi")
+        self.assertEqual(ctx.exception.status_code, 503)
+        self.assertEqual(ctx.exception.code, "ai_unavailable")
+        self.assertEqual(seen, ["primary-model", "primary-model", "backup-model"])
 
 
 if __name__ == "__main__":
