@@ -1,0 +1,219 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>TechAssist AI - IT &amp; Software Helpdesk Triage</title>
+  <meta name="description" content="AI-powered IT and software helpdesk triage: describe a problem, get step-by-step help, and create a support ticket.">
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@500&family=Manrope:wght@400;500;600;700;800&display=swap" rel="stylesheet">
+  <link rel="stylesheet" href="{{ url_for('static', filename='style.css') }}">
+</head>
+<body>
+
+<!-- Reusable icons -->
+<svg class="sprite" width="0" height="0" aria-hidden="true">
+  <defs>
+    <linearGradient id="brandGradient" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#3b82f6"/>
+      <stop offset="1" stop-color="#22d3ee"/>
+    </linearGradient>
+    <symbol id="i-logo" viewBox="0 0 32 32">
+      <rect width="32" height="32" rx="9" fill="url(#brandGradient)"/>
+      <path d="M9 11.5a3.5 3.5 0 0 1 3.5-3.5h7a3.5 3.5 0 0 1 3.5 3.5v5a3.5 3.5 0 0 1-3.5 3.5H16l-4 3.2V20a3.5 3.5 0 0 1-3-3.5z" fill="none" stroke="#06101f" stroke-width="2" stroke-linejoin="round"/>
+      <path d="M13 14l2.2 2.2L19.5 12" fill="none" stroke="#06101f" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>
+    </symbol>
+    <symbol id="i-plus" viewBox="0 0 24 24"><path d="M12 5v14M5 12h14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></symbol>
+    <symbol id="i-send" viewBox="0 0 24 24"><path d="M5 12l14-7-5 14-2.5-5.5z" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round"/></symbol>
+    <symbol id="i-ticket" viewBox="0 0 24 24"><path d="M4 8a2 2 0 0 0 2-2h12a2 2 0 0 0 2 2v2a2 2 0 0 0 0 4v2a2 2 0 0 0-2 2H6a2 2 0 0 0-2-2v-2a2 2 0 0 0 0-4z M14 6v12" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"/></symbol>
+    <symbol id="i-trash" viewBox="0 0 24 24"><path d="M5 7h14M10 7V5h4v2M7 7l1 12h8l1-12" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></symbol>
+    <symbol id="i-menu" viewBox="0 0 24 24"><path d="M4 7h16M4 12h16M4 17h16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></symbol>
+    <symbol id="i-panel" viewBox="0 0 24 24"><rect x="4" y="5" width="16" height="14" rx="3" fill="none" stroke="currentColor" stroke-width="1.8"/><path d="M14 5v14" stroke="currentColor" stroke-width="1.8"/></symbol>
+    <symbol id="i-close" viewBox="0 0 24 24"><path d="M6 6l12 12M18 6L6 18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></symbol>
+    <symbol id="i-copy" viewBox="0 0 24 24"><rect x="8" y="8" width="11" height="11" rx="2.5" fill="none" stroke="currentColor" stroke-width="1.8"/><path d="M5 15V7a2 2 0 0 1 2-2h8" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/></symbol>
+    <symbol id="i-alert" viewBox="0 0 24 24"><path d="M12 4l9 16H3z M12 10v4 M12 17.2v.1" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"/></symbol>
+  </defs>
+</svg>
+
+<div class="app" id="app">
+
+  <!-- ============ Sidebar ============ -->
+  <aside class="sidebar" id="sidebar" aria-label="Navigation">
+    <div class="brand">
+      <svg class="brand-mark" aria-hidden="true"><use href="#i-logo"/></svg>
+      <span class="brand-name">TechAssist AI</span>
+    </div>
+
+    <button class="btn btn-primary btn-block" id="btnNewChat" type="button">
+      <svg class="icon" aria-hidden="true"><use href="#i-plus"/></svg>
+      New chat
+    </button>
+
+    <nav class="nav">
+      <button class="nav-item is-active" type="button" id="navChat">
+        <svg class="icon" aria-hidden="true"><use href="#i-logo"/></svg>
+        Helpdesk chat
+      </button>
+      <button class="nav-item" type="button" id="navTickets">
+        <svg class="icon" aria-hidden="true"><use href="#i-ticket"/></svg>
+        Ticket history
+        <span class="nav-count" id="ticketCount" hidden>0</span>
+      </button>
+    </nav>
+
+    <div class="sidebar-about">
+      <p class="about-title">IT &amp; software helpdesk triage</p>
+      <p>Describe a problem in plain language. TechAssist sorts it by type and urgency, walks you through safe fixes, and opens a ticket when a person needs to step in.</p>
+      <p class="about-note">Never share passwords or one-time codes in the chat.</p>
+    </div>
+
+    <p class="sidebar-foot" id="modelLabel">Checking connection&hellip;</p>
+  </aside>
+
+  <div class="scrim" id="scrim" hidden></div>
+
+  <!-- ============ Chat ============ -->
+  <main class="chat" aria-label="Chat">
+    <header class="chat-header">
+      <button class="icon-btn only-narrow" id="btnMenu" type="button" aria-label="Open menu">
+        <svg class="icon" aria-hidden="true"><use href="#i-menu"/></svg>
+      </button>
+      <div class="chat-title">
+        <h1>Helpdesk chat</h1>
+        <p id="chatStatus">Ready to help</p>
+      </div>
+      <div class="chat-actions">
+        <button class="btn btn-ghost" id="btnClear" type="button">
+          <svg class="icon" aria-hidden="true"><use href="#i-trash"/></svg>
+          <span>Clear conversation</span>
+        </button>
+        <button class="icon-btn only-medium" id="btnDetails" type="button" aria-label="Open triage details">
+          <svg class="icon" aria-hidden="true"><use href="#i-panel"/></svg>
+        </button>
+      </div>
+    </header>
+
+    <div class="banner" id="banner" role="status" hidden></div>
+
+    <div class="messages" id="messages" aria-live="polite">
+      <div class="thread" id="thread">
+
+        <section class="welcome" id="welcome">
+          <svg class="welcome-mark" aria-hidden="true"><use href="#i-logo"/></svg>
+          <h2>What is going wrong with your device or software?</h2>
+          <p>Tell me what you are seeing in your own words. I will identify the problem type, judge how urgent it is, and suggest safe steps to try.</p>
+          <div class="prompts" role="group" aria-label="Example problems">
+            <button type="button" class="prompt" data-prompt="My laptop is running very slowly.">My laptop is running very slowly.</button>
+            <button type="button" class="prompt" data-prompt="I cannot connect to Wi-Fi.">I cannot connect to Wi-Fi.</button>
+            <button type="button" class="prompt" data-prompt="My application keeps crashing.">My application keeps crashing.</button>
+            <button type="button" class="prompt" data-prompt="I forgot my system login credentials.">I forgot my system login credentials.</button>
+            <button type="button" class="prompt" data-prompt="My printer is not responding.">My printer is not responding.</button>
+          </div>
+        </section>
+
+      </div>
+    </div>
+
+    <form class="composer" id="composer" autocomplete="off">
+      <div class="composer-box">
+        <label class="sr-only" for="messageInput">Describe your technical problem</label>
+        <textarea id="messageInput" rows="1" maxlength="2000" placeholder="Describe your problem. Include any error message you see."></textarea>
+        <button class="send" id="btnSend" type="submit" aria-label="Send message">
+          <svg class="icon" aria-hidden="true"><use href="#i-send"/></svg>
+        </button>
+      </div>
+      <p class="composer-hint">Enter to send, Shift+Enter for a new line. TechAssist gives guidance only and cannot access your device.</p>
+    </form>
+  </main>
+
+  <!-- ============ Triage panel ============ -->
+  <aside class="details" id="details" aria-label="Triage details">
+    <div class="details-head">
+      <h2>Triage</h2>
+      <button class="icon-btn only-medium" id="btnDetailsClose" type="button" aria-label="Close triage details">
+        <svg class="icon" aria-hidden="true"><use href="#i-close"/></svg>
+      </button>
+    </div>
+
+    <p class="details-empty" id="detailsEmpty">The problem type, priority and suggested next step will appear here once you describe an issue.</p>
+
+    <div class="details-body" id="detailsBody" hidden>
+      <section class="card">
+        <h3>Issue category</h3>
+        <p class="category" id="panelCategory">-</p>
+        <p class="muted" id="panelSummary"></p>
+      </section>
+
+      <section class="card gauge-card" id="priorityCard" data-level="">
+        <h3>Priority</h3>
+        <div class="gauge" id="gauge" data-level="" role="img" aria-label="Priority level">
+          <span></span><span></span><span></span>
+        </div>
+        <p class="priority-text" id="panelPriority">-</p>
+        <p class="muted" id="panelPriorityReason"></p>
+      </section>
+
+      <section class="card" id="escalationCard" hidden>
+        <h3>
+          <svg class="icon" aria-hidden="true"><use href="#i-alert"/></svg>
+          Human support recommended
+        </h3>
+        <p id="panelEscalation"></p>
+      </section>
+
+      <section class="card">
+        <h3>Possible causes</h3>
+        <ul class="plain-list" id="panelCauses"></ul>
+      </section>
+
+      <section class="card">
+        <h3>Suggested next action</h3>
+        <p id="panelNext"></p>
+      </section>
+    </div>
+
+    <div class="details-foot">
+      <button class="btn btn-accent btn-block" id="btnTicket" type="button" disabled>
+        <svg class="icon" aria-hidden="true"><use href="#i-ticket"/></svg>
+        Generate Support Ticket
+      </button>
+      <p class="muted small" id="ticketHint">Available after you describe a technical problem.</p>
+    </div>
+  </aside>
+</div>
+
+<!-- ============ Ticket dialog ============ -->
+<dialog class="dialog" id="ticketDialog" aria-labelledby="ticketDialogTitle">
+  <div class="dialog-head">
+    <h2 id="ticketDialogTitle">Support ticket</h2>
+    <button class="icon-btn" type="button" data-close aria-label="Close">
+      <svg class="icon" aria-hidden="true"><use href="#i-close"/></svg>
+    </button>
+  </div>
+  <div class="dialog-body" id="ticketDialogBody"></div>
+  <div class="dialog-foot">
+    <button class="btn btn-ghost" type="button" id="btnCopyTicket">
+      <svg class="icon" aria-hidden="true"><use href="#i-copy"/></svg>
+      Copy ticket text
+    </button>
+    <button class="btn btn-primary" type="button" data-close>Done</button>
+  </div>
+</dialog>
+
+<!-- ============ Ticket history dialog ============ -->
+<dialog class="dialog" id="historyDialog" aria-labelledby="historyDialogTitle">
+  <div class="dialog-head">
+    <h2 id="historyDialogTitle">Ticket history</h2>
+    <button class="icon-btn" type="button" data-close aria-label="Close">
+      <svg class="icon" aria-hidden="true"><use href="#i-close"/></svg>
+    </button>
+  </div>
+  <div class="dialog-body" id="historyBody"></div>
+</dialog>
+
+<div class="toast" id="toast" role="status" hidden></div>
+
+<script src="{{ url_for('static', filename='script.js') }}"></script>
+</body>
+</html>
